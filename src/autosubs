@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""autosubs: fetch English subtitles for video files from OpenSubtitles.
+
+Matches by the OpenSubtitles file hash first, then by show, season and episode
+(or title and year for a film), and saves <video name>.en.srt beside the video.
+VLC runs it through ~/.local/share/vlc/lua/intf/autosubs.lua.
+
+usage: autosubs FILE_OR_FOLDER...
+"""
+import gzip
+import json
+import os
+import re
+import struct
+import sys
+import urllib.parse
+import urllib.request
+
+LANG = ("eng", "en")
+API = "https://rest.opensubtitles.org/search/"
+# OpenSubtitles' documented user agent for clients without a registered one.
+USER_AGENT = "TemporaryUserAgent"
+VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".m4v", ".mov", ".webm", ".wmv", ".ts",
+              ".mpg", ".mpeg", ".ogv", ".flv", ".divx", ".m2ts"}
+SUB_EXTS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".smi")
+AD = re.compile(r"opensubtitles|osdb\.link|rate this subtitle|%url%", re.I)
+
+
+def oshash(path):
+    size = os.path.getsize(path)
+    h = size
+    with open(path, "rb") as f:
+        for offset in (0, max(0, size - 65536)):
+            f.seek(offset)
+            buf = f.read(65536)
+            buf = buf[: len(buf) - len(buf) % 8]
+            for (q,) in struct.iter_unpack("<q", buf):
+                h = (h + q) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h, size
+
+
+def get(url):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.read()
+
+
+def search(**params):
+    path = "/".join(f"{k}-{urllib.parse.quote(str(v).lower())}"
+                    for k, v in sorted(params.items()))
+    return json.loads(get(API + path) or b"[]")
+
+
+def norm(text):
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def rank(results):
+    return sorted(results, key=lambda s: (s.get("SubFormat") == "srt",
+                                          s.get("SubHearingImpaired") != "1",
+                                          int(s.get("SubDownloadsCnt") or 0)),
+                  reverse=True)
+
+
+def by_name(path):
+    stem = os.path.splitext(os.path.basename(path))[0]
+    ep = re.search(r"(?i)\bs(\d{1,2})[ ._-]*e(\d{1,3})\b|\b(\d{1,2})x(\d{2})\b", stem)
+    if ep:
+        season, episode = (int(n) for n in (ep.group(1, 2) if ep.group(1) else ep.group(3, 4)))
+        show = norm(re.sub(r"\(?(19|20)\d\d\)?", "", stem[: ep.start()]))
+        if not show:
+            folders = [d for d in os.path.dirname(os.path.abspath(path)).split(os.sep)
+                       if d and not re.match(r"(?i)(season|series|kausi)\b", d)]
+            show = norm(folders[-1]) if folders else ""
+        if not show:
+            return []
+        found = search(query=show, season=season, episode=episode,
+                       sublanguageid=LANG[0])
+        return [s for s in found
+                if s.get("SeriesSeason") == str(season)
+                and s.get("SeriesEpisode") == str(episode)
+                and all(w in norm(s.get("MovieName", "")).split() for w in show.split())]
+    year = re.search(r"\b(19|20)\d\d\b", stem)
+    if not year:
+        return []
+    title = norm(stem[: year.start()])
+    if not title:
+        return []
+    found = search(query=title, sublanguageid=LANG[0])
+    return [s for s in found
+            if s.get("MovieKind") == "movie" and s.get("MovieYear") == year.group(0)]
+
+
+def clean(text):
+    blocks = re.split(r"\r?\n\s*\r?\n", text.strip())
+    kept, n = [], 0
+    for block in blocks:
+        if AD.search(block):
+            continue
+        lines = block.splitlines()
+        if lines and lines[0].strip().isdigit():
+            n += 1
+            lines[0] = str(n)
+        kept.append("\n".join(lines))
+    return "\n\n".join(kept) + "\n"
+
+
+def save(sub, video):
+    raw = gzip.decompress(get(sub["SubDownloadLink"]))
+    text = None
+    for enc in (sub.get("SubEncoding"), "utf-8", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc) if enc else None
+        except (LookupError, UnicodeDecodeError):
+            continue
+        if text is not None:
+            break
+    ext = "ass" if sub.get("SubFormat") in ("ssa", "ass") else sub.get("SubFormat") or "srt"
+    if ext == "srt":
+        text = clean(text.lstrip("﻿"))
+    out = f"{os.path.splitext(video)[0]}.{LANG[1]}.{ext}"
+    tmp = out + ".part"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, out)
+    return out
+
+
+def has_subs(video):
+    base = os.path.splitext(os.path.basename(video))[0]
+    folder = os.path.dirname(os.path.abspath(video))
+    return any(f.startswith(base) and f.lower().endswith(SUB_EXTS) for f in os.listdir(folder))
+
+
+def fetch(video):
+    if has_subs(video):
+        return "skip", "subtitles already beside the video"
+    h, size = oshash(video)
+    hits = [s for s in search(moviebytesize=size, moviehash=h, sublanguageid=LANG[0])
+            if s.get("MatchedBy") == "moviehash"]
+    how = "hash match"
+    if not hits:
+        hits, how = by_name(video), "name match"
+    if not hits:
+        return "none", "no English subtitles found"
+    return "ok", f"{save(rank(hits)[0], video)}\t{how}"
+
+
+def videos(args):
+    for arg in args:
+        if os.path.isdir(arg):
+            for root, _, files in os.walk(arg):
+                for f in sorted(files):
+                    if os.path.splitext(f)[1].lower() in VIDEO_EXTS:
+                        yield os.path.join(root, f)
+        else:
+            yield arg
+
+
+def main(argv):
+    result_file = None
+    if len(argv) > 2 and argv[1] == "--result":
+        result_file, argv = argv[2], argv[2:]
+    if len(argv) < 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    code = 0
+    for video in videos(argv[1:]):
+        try:
+            status, info = fetch(video)
+        except Exception as e:  # network or file errors end up in VLC's message
+            status, info = "error", f"{type(e).__name__}: {e}"
+        print(f"{status}\t{video}\t{info}")
+        if status in ("none", "error"):
+            code = 1
+        if result_file:
+            with open(result_file + ".part", "w") as f:
+                f.write(f"{status}\t{info}\n")
+            os.replace(result_file + ".part", result_file)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

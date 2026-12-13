@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <rect width="1280" height="640" fill="#15171c"/>
+  <rect x="390" y="70" width="500" height="290" rx="20" fill="#26292f" stroke="#ff8a00" stroke-width="5"/>
+  <polygon points="612,165 612,245 682,205" fill="#3a3e46"/>
+  <rect x="432" y="284" width="416" height="48" rx="7" fill="#000000" fill-opacity="0.75"/>
+  <text x="640" y="317" text-anchor="middle" font-family="Fira Sans" font-size="28" fill="#ffffff">subtitles loaded (hash match)</text>
+  <text x="640" y="475" text-anchor="middle" font-family="Fira Sans" font-weight="600" font-size="96" fill="#f4f4f5">vlc-autosubs</text>
+  <text x="640" y="545" text-anchor="middle" font-family="Fira Sans" font-size="36" fill="#a1a1aa">VLC fetches subtitles on its own, by file hash first.</text>
+</svg>
