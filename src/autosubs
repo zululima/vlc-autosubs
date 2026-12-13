@@ -2,7 +2,8 @@
 """autosubs: fetch English subtitles for video files from OpenSubtitles.
 
 Matches by the OpenSubtitles file hash first, then by show, season and episode
-(or title and year for a film), and saves <video name>.en.srt beside the video.
+(or title and year for a film), and saves it as <file hash>.en.srt in
+~/.local/share/autosubs, so the video's folder stays as it was.
 With ffmpeg installed, it checks each subtitle's lines against the speech in the
 video's audio and keeps the first one that lines up, moved by a steady offset.
 VLC runs it through ~/.local/share/vlc/lua/intf/autosubs.lua.
@@ -225,8 +226,26 @@ def plain_case(text):
     return 0.02 < upper < 0.5
 
 
-def write(text, ext, video):
-    out = f"{os.path.splitext(video)[0]}.{LANG[1]}.{ext}"
+def store():
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                        "autosubs")
+
+
+def saved(h):
+    prefix = f"{h}.{LANG[1]}."
+    try:
+        names = os.listdir(store())
+    except FileNotFoundError:
+        return None
+    for name in names:
+        if name.startswith(prefix) and not name.endswith(".part"):
+            return os.path.join(store(), name)
+    return None
+
+
+def write(text, ext, h):
+    os.makedirs(store(), exist_ok=True)
+    out = os.path.join(store(), f"{h}.{LANG[1]}.{ext}")
     tmp = out + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
@@ -243,15 +262,19 @@ def has_subs(video):
 def fetch(video):
     if has_subs(video):
         return "skip", "subtitles already beside the video"
+    h, size = oshash(video)
+    kept = saved(h)
+    if kept:
+        return "ok", f"{kept}\tsaved earlier"
     voice = speech(video)
     best, tried = None, set()
-    for sub, how in candidates(video):
+    for sub, how in candidates(video, h, size):
         if sub.get("IDSubtitleFile") in tried:
             continue
         tried.add(sub.get("IDSubtitleFile"))
         text, ext = download(sub)
         if voice is None:
-            return "ok", f"{write(text, ext, video)}\t{how}"
+            return "ok", f"{write(text, ext, h)}\t{how}"
         score, lag = fit(voice, text, ext)
         key = score >= GOOD, plain_case(text), score
         if best is None or key > best[0]:
@@ -270,11 +293,10 @@ def fetch(video):
         how += f", moved {lag:+.1f} s to the audio"
     else:
         how += f", {lag:+.1f} s off the audio"
-    return "ok", f"{write(text, ext, video)}\t{how}"
+    return "ok", f"{write(text, ext, h)}\t{how}"
 
 
-def candidates(video):
-    h, size = oshash(video)
+def candidates(video, h, size):
     for sub in rank([s for s in search(moviebytesize=size, moviehash=h, sublanguageid=LANG[0])
                      if s.get("MatchedBy") == "moviehash"]):
         yield sub, "hash match"

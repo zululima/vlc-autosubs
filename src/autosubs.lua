@@ -1,6 +1,6 @@
 -- autosubs: when VLC plays a local video with no subtitle track, fetch English
--- subtitles with ~/.local/bin/autosubs and load them. Enabled in vlcrc with
--- extraintf=luaintf and lua-intf=autosubs.
+-- subtitles with ~/.local/bin/autosubs, or find the ones it saved, and load
+-- them. Enabled in vlcrc with extraintf=luaintf and lua-intf=autosubs.
 
 local HELPER = os.getenv("HOME") .. "/.local/bin/autosubs"
 local RUNTIME = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
@@ -60,7 +60,11 @@ local function handle(uri)
         local sub, how = info:match("^(.-)\t(.*)$")
         if current_uri() == uri then
           vlc.input.add_subtitle(sub, true)
-          osd("English subtitles loaded (" .. how .. ")")
+          if how == "saved earlier" then
+            vlc.msg.info("autosubs: loaded " .. sub)
+          else
+            osd("English subtitles loaded (" .. how .. ")")
+          end
         end
       elseif status == "none" then
         osd("No English subtitles found")

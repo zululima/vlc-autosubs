@@ -3,7 +3,7 @@
 When VLC starts a video from your disk that has no subtitle track, built in or beside it, the
 script `src/autosubs.lua` looks the file up on OpenSubtitles by its hash, then by its name. It
 keeps the first English subtitle whose lines fall on the speech in the video's sound, saves it
-beside the video as `<video name>.en.srt` and loads it.
+in `~/.local/share/autosubs`, out of the video's folder, and loads it.
 
 `src/autosubs` does the lookup, and also runs on its own with video files or folders as its
 arguments. It needs Python 3, ffmpeg for the timing check, and no OpenSubtitles account. More in
