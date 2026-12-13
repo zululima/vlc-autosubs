@@ -3,15 +3,22 @@
 
 Matches by the OpenSubtitles file hash first, then by show, season and episode
 (or title and year for a film), and saves <video name>.en.srt beside the video.
+With ffmpeg installed, it checks each subtitle's lines against the speech in the
+video's audio and keeps the first one that lines up, moved by a steady offset.
 VLC runs it through ~/.local/share/vlc/lua/intf/autosubs.lua.
 
 usage: autosubs FILE_OR_FOLDER...
 """
+import array
 import gzip
 import json
+import math
 import os
 import re
+import shutil
+import statistics
 import struct
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -24,6 +31,14 @@ VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".m4v", ".mov", ".webm", ".wmv", ".ts",
               ".mpg", ".mpeg", ".ogv", ".flv", ".divx", ".m2ts"}
 SUB_EXTS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".smi")
 AD = re.compile(r"opensubtitles|osdb\.link|rate this subtitle|%url%", re.I)
+HOP = 0.1          # seconds of audio per frame in the sync check
+WINDOW = 900       # frames per stretch of the video whose offset is measured
+MAX_SHIFT = 100    # frames: offsets searched, either way
+IN_SYNC = 3        # frames: stretches whose offsets differ by this little agree
+NUDGE = 3          # frames: a subtitle whose stretches agree on this much is moved
+SHARP = 3.0        # how far a stretch's best offset must stand out to count
+GOOD = 0.8         # share of measured stretches in sync that ends the search
+MAX_TRIES = 10
 
 
 def oshash(path):
@@ -105,7 +120,7 @@ def clean(text):
     return "\n\n".join(kept) + "\n"
 
 
-def save(sub, video):
+def download(sub):
     raw = gzip.decompress(get(sub["SubDownloadLink"]))
     text = None
     for enc in (sub.get("SubEncoding"), "utf-8", "cp1252", "latin-1"):
@@ -118,6 +133,99 @@ def save(sub, video):
     ext = "ass" if sub.get("SubFormat") in ("ssa", "ass") else sub.get("SubFormat") or "srt"
     if ext == "srt":
         text = clean(text.lstrip("﻿"))
+    return text, ext
+
+
+def speech(video):
+    """Bit i is set when frame i of the audio is louder than most in the speech band."""
+    if not shutil.which("ffmpeg"):
+        return None
+    try:
+        pcm = subprocess.run(
+            ["ffmpeg", "-v", "error", "-nostdin", "-i", video, "-map", "0:a:0",
+             "-af", "aresample=8000,highpass=f=300,lowpass=f=3000", "-ac", "1",
+             "-f", "s16le", "-"],
+            capture_output=True, timeout=120, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    step = int(8000 * HOP)
+    energy = [math.sumprod(samples[i:i + step], samples[i:i + step])
+              for i in range(0, len(samples) - step + 1, step)]
+    if len(energy) < 3 * WINDOW:
+        return None
+    level = sorted(energy)[len(energy) * 55 // 100]
+    return int("".join("1" if e > level else "0" for e in reversed(energy)), 2), len(energy)
+
+
+def seconds(t):
+    h, m, s = t.replace(",", ".").split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def cue_bits(text, ext):
+    if ext == "ass":
+        times = [line.split(",")[1:3] for line in text.splitlines()
+                 if line.startswith("Dialogue:")]
+    else:
+        times = re.findall(r"(\d+:\d\d:\d\d[,.]\d+) --> (\d+:\d\d:\d\d[,.]\d+)", text)
+    bits = 0
+    for start, end in times:
+        a, b = int(seconds(start) / HOP), int(seconds(end) / HOP)
+        if b > a >= 0:
+            bits |= ((1 << (b - a)) - 1) << a
+    return bits
+
+
+def fit(voice, text, ext):
+    """Share of the video's stretches where the subtitle's lines fall on its speech
+    after one common move, and that move in seconds."""
+    heard, frames = voice
+    cues = cue_bits(text, ext)
+    lags = []
+    for lo in range(MAX_SHIFT, frames - WINDOW - MAX_SHIFT, WINDOW * 2 // 3):
+        span = ((1 << WINDOW) - 1) << lo
+        talk = heard & span
+        talking = talk.bit_count()
+        scores = []
+        for k in range(-MAX_SHIFT, MAX_SHIFT + 1):
+            shown = (cues << k if k >= 0 else cues >> -k) & span
+            scores.append((talk & shown).bit_count() - talking * shown.bit_count() / WINDOW)
+        spread = statistics.pstdev(scores)
+        best = max(scores)
+        if spread and (best - statistics.median(scores)) / spread >= SHARP:
+            lags.append(scores.index(best) - MAX_SHIFT)
+    if len(lags) < 3:
+        return 0.0, 0.0
+    middle = statistics.median_low(lags)
+    agree = [lag for lag in lags if abs(lag - middle) <= IN_SYNC]
+    return len(agree) / len(lags), statistics.median(agree) * HOP
+
+
+def nudge(text, lag, ext):
+    def moved(t):
+        ms = max(0, round((seconds(t) + lag) * 1000))
+        h, m, s = ms // 3600000, ms // 60000 % 60, ms // 1000 % 60
+        if ext == "ass":
+            return f"{h}:{m:02d}:{s:02d}.{ms % 1000 // 10:02d}"
+        return f"{h:02d}:{m:02d}:{s:02d},{ms % 1000:03d}"
+    if ext == "ass":
+        return re.sub(r"(?m)^(Dialogue:[^,]*,)([^,]+),([^,]+)",
+                      lambda m: f"{m.group(1)}{moved(m.group(2))},{moved(m.group(3))}", text)
+    return re.sub(r"(\d+:\d\d:\d\d[,.]\d+)(\s*-->\s*)(\d+:\d\d:\d\d[,.]\d+)",
+                  lambda m: moved(m.group(1)) + m.group(2) + moved(m.group(3)), text)
+
+
+def plain_case(text):
+    """False for closed captions in all capitals or all lower case."""
+    letters = [c for c in text if c.isalpha()]
+    upper = sum(c.isupper() for c in letters) / max(1, len(letters))
+    return 0.02 < upper < 0.5
+
+
+def write(text, ext, video):
     out = f"{os.path.splitext(video)[0]}.{LANG[1]}.{ext}"
     tmp = out + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -135,15 +243,43 @@ def has_subs(video):
 def fetch(video):
     if has_subs(video):
         return "skip", "subtitles already beside the video"
-    h, size = oshash(video)
-    hits = [s for s in search(moviebytesize=size, moviehash=h, sublanguageid=LANG[0])
-            if s.get("MatchedBy") == "moviehash"]
-    how = "hash match"
-    if not hits:
-        hits, how = by_name(video), "name match"
-    if not hits:
+    voice = speech(video)
+    best, tried = None, set()
+    for sub, how in candidates(video):
+        if sub.get("IDSubtitleFile") in tried:
+            continue
+        tried.add(sub.get("IDSubtitleFile"))
+        text, ext = download(sub)
+        if voice is None:
+            return "ok", f"{write(text, ext, video)}\t{how}"
+        score, lag = fit(voice, text, ext)
+        key = score >= GOOD, plain_case(text), score
+        if best is None or key > best[0]:
+            best = key, lag, text, ext, how
+        if key[:2] == (True, True) or len(tried) >= MAX_TRIES:
+            break
+    if best is None:
         return "none", "no English subtitles found"
-    return "ok", f"{save(rank(hits)[0], video)}\t{how}"
+    (fits, _, _), lag, text, ext, how = best
+    if not fits:
+        how += ", timing not confirmed"
+    elif abs(lag) < NUDGE * HOP:
+        how += ", in sync with the audio"
+    elif ext in ("srt", "ass"):
+        text = nudge(text, lag, ext)
+        how += f", moved {lag:+.1f} s to the audio"
+    else:
+        how += f", {lag:+.1f} s off the audio"
+    return "ok", f"{write(text, ext, video)}\t{how}"
+
+
+def candidates(video):
+    h, size = oshash(video)
+    for sub in rank([s for s in search(moviebytesize=size, moviehash=h, sublanguageid=LANG[0])
+                     if s.get("MatchedBy") == "moviehash"]):
+        yield sub, "hash match"
+    for sub in rank(by_name(video)):
+        yield sub, "name match"
 
 
 def videos(args):

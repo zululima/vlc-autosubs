@@ -48,7 +48,7 @@ local function handle(uri)
   local result = string.format("%s/vlc-autosubs-%d", RUNTIME, vlc.misc.mdate())
   os.execute(string.format("%s --result %s %s >/dev/null 2>&1 &",
                            quote(HELPER), quote(result), quote(path)))
-  for _ = 1, 60 do
+  for _ = 1, 120 do
     sleep(0.5)
     local f = io.open(result)
     if f then

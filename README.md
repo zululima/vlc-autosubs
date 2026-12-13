@@ -1,13 +1,10 @@
 ![vlc-autosubs: VLC fetches subtitles on its own, by file hash first](src/assets/banner.png)
 
 When VLC starts a video from your disk that has no subtitle track, built in or beside it, the
-script `src/autosubs.lua` looks the file up on OpenSubtitles: by its hash first, then by show,
-season and episode, or by title and year. The English subtitle it finds is saved beside the video
-as `<video name>.en.srt` and loaded, and VLC shows "English subtitles loaded (hash match)" on the
-video.
+script `src/autosubs.lua` looks the file up on OpenSubtitles by its hash, then by its name. It
+keeps the first English subtitle whose lines fall on the speech in the video's sound, saves it
+beside the video as `<video name>.en.srt` and loads it.
 
 `src/autosubs` does the lookup, and also runs on its own with video files or folders as its
-arguments. It needs Python 3 and no OpenSubtitles account.
-
-What it installs and changes, and how to take it out again: [src/installing.md](src/installing.md).
-Tested with VLC 3.0.24 on Linux.
+arguments. It needs Python 3, ffmpeg for the timing check, and no OpenSubtitles account. More in
+[src/installing.md](src/installing.md). Tested with VLC 3.0.24 on Linux.
