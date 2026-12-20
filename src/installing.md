@@ -1,8 +1,8 @@
 # Installing vlc-autosubs
 
 vlc-autosubs is two files and two lines of VLC settings. It needs VLC 3 with its Lua plugin and
-Python 3, and uses ffmpeg to check the timing when ffmpeg is installed. The paths below are VLC's
-on Linux, where it was tested with VLC 3.0.24.
+Python 3.12 or later, and uses ffmpeg to check the timing when ffmpeg is installed. The paths
+below are VLC's on Linux, where it was tested with VLC 3.0.24.
 
 ## What goes where
 

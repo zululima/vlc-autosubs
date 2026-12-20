@@ -6,5 +6,5 @@ keeps the first English subtitle whose lines fall on the speech in the video's s
 in `~/.local/share/autosubs`, out of the video's folder, and loads it.
 
 `src/autosubs` does the lookup, and also runs on its own with video files or folders as its
-arguments. It needs Python 3, ffmpeg for the timing check, and no OpenSubtitles account. More in
-[src/installing.md](src/installing.md). Tested with VLC 3.0.24 on Linux.
+arguments. It needs Python 3.12 or later, ffmpeg for the timing check, and no OpenSubtitles
+account. More in [src/installing.md](src/installing.md). Tested with VLC 3.0.24 on Linux.
